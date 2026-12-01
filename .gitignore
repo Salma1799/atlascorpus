@@ -1,0 +1,11 @@
+.env
+lake/*
+!lake/.gitkeep
+reports/*
+!reports/.gitkeep
+data/raw/
+__pycache__/
+*.pyc
+spark-warehouse/
+metastore_db/
+derby.log

@@ -1,0 +1,129 @@
+# AtlasCorpus - pipeline Kappa en médaillon (local)
+# Démarrage : docker compose up -d --build
+
+x-atlas-env: &atlas-env
+  KAFKA_BOOTSTRAP: kafka:9092
+  KAFKA_TOPIC: raw.web
+  LAKE_PATH: /opt/atlas/lake
+  REPORTS_PATH: /opt/atlas/reports
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  PG_HOST: postgres
+  PG_DB: registry
+  PG_USER: atlas
+  PG_PASSWORD: ${PG_PASSWORD:-atlas}
+  CORPUS_TARGET_WORDS: ${CORPUS_TARGET_WORDS:-50000}
+
+services:
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: atlas-kafka
+    ports: ["9094:9094"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_RETENTION_MS: -1          # rétention infinie : Kafka = source de vérité (rejeu Kappa)
+    volumes: [kafka-data:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      retries: 12
+
+  postgres:
+    image: postgres:16
+    container_name: atlas-postgres
+    environment:
+      POSTGRES_DB: registry
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-atlas}
+    ports: ["5432:5432"]
+    volumes:
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas -d registry"]
+      interval: 5s
+      retries: 10
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.16.2
+    container_name: atlas-mlflow
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+    ports: ["5000:5000"]
+    volumes: [mlflow-data:/mlflow]
+
+  # Image Spark commune : streaming, producteur, scripts ponctuels
+  spark-app:
+    build: &spark-build {context: ., dockerfile: docker/spark/Dockerfile}
+    image: atlascorpus-spark:latest
+    container_name: atlas-tools
+    environment: *atlas-env
+    volumes: &code-volumes
+      - ./:/opt/atlas
+      - ivy-spark:/root/.ivy2
+    command: ["sleep", "infinity"]
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  producer:
+    build: *spark-build
+    image: atlascorpus-spark:latest
+    container_name: atlas-producer
+    environment: *atlas-env
+    volumes: *code-volumes
+    command: ["python", "ingestion/producer.py", "--rate", "20"]
+    depends_on:
+      spark-app: {condition: service_started}
+    restart: on-failure
+
+  stream:
+    build: *spark-build
+    image: atlascorpus-spark:latest
+    container_name: atlas-stream
+    environment: *atlas-env
+    volumes: *code-volumes
+    ports: ["4040:4040"]               # Spark UI
+    command: ["python", "spark/stream_pipeline.py"]
+    depends_on:
+      spark-app: {condition: service_started}
+    restart: on-failure
+
+  airflow:
+    build: {context: ., dockerfile: docker/airflow/Dockerfile}
+    container_name: atlas-airflow
+    environment:
+      <<: *atlas-env
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/atlas/dags
+      ATLAS_HOME: /opt/atlas
+    volumes:
+      - ./:/opt/atlas
+      - ivy-airflow:/home/airflow/.ivy2
+      - airflow-data:/opt/airflow
+    ports: ["8080:8080"]
+    command: >
+      bash -c "airflow db migrate &&
+      (airflow users create --username admin --password admin --firstname Admin --lastname Atlas --role Admin --email admin@atlas.local || true) &&
+      airflow standalone"
+    depends_on:
+      postgres: {condition: service_healthy}
+
+volumes:
+  kafka-data:
+  pg-data:
+  mlflow-data:
+  ivy-spark:
+  ivy-airflow:
+  airflow-data:
