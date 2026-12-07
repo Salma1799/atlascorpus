@@ -18,6 +18,9 @@ def _fmt(name, value, labels=None):
     return f"{name}{{{lab}}} {float(value)}\n" if lab else f"{name} {float(value)}\n"
 
 
+_WARNED = {"done": False}
+
+
 def push(lines: str, group: str = "atlas_stream") -> None:
     if not S.PUSHGATEWAY_URL or not lines:
         return
@@ -26,7 +29,9 @@ def push(lines: str, group: str = "atlas_stream") -> None:
                                      method="PUT", headers={"Content-Type": "text/plain"})
         urllib.request.urlopen(req, timeout=3).close()
     except Exception as e:                       # le monitoring ne doit jamais casser le pipeline
-        print(f"[metrics] Pushgateway indisponible : {e}")
+        if not _WARNED["done"]:
+            print(f"[metrics] Pushgateway indisponible ({e}) : m?triques d?sactiv?es")
+            _WARNED["done"] = True
 
 
 def push_query_progress(queries) -> None:

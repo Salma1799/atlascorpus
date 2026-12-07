@@ -12,7 +12,7 @@
 
 Rejeu Kappa : scripts/replay.sh (tables + checkpoints supprimés, tout est relu depuis l'offset 0).
 """
-import threading, time
+import os, threading, time
 from pyspark.sql import functions as F
 from config import settings as S
 from spark.common import get_spark, append, upsert_new, table_exists
@@ -25,7 +25,8 @@ def kafka_stream(spark, **subscription):
     reader = (spark.readStream.format("kafka")
               .option("kafka.bootstrap.servers", S.KAFKA_BOOTSTRAP)
               .option("startingOffsets", "earliest")       # Kappa : on peut toujours tout relire
-              .option("failOnDataLoss", "false"))
+              .option("failOnDataLoss", "false")
+              .option("maxOffsetsPerTrigger", os.environ.get("MAX_OFFSETS_PER_TRIGGER", "2000")))
     for k, v in subscription.items():
         reader = reader.option(k, v)
     return reader.load()
@@ -62,7 +63,7 @@ def process_batch(batch_df, batch_id: int):
     if n == 0:
         df.unpersist(); return
 
-    sample = df.limit(5000).select("doc_id", "text", "url", "ecriture").toPandas()
+    sample = df.limit(2000).select("doc_id", "text", "url", "ecriture").toPandas()
     q = validate_batch(sample, batch_id)
 
     rejected = df.where(F.col("reject_reason").isNotNull()).withColumn("processed_at", F.current_timestamp())
@@ -89,7 +90,7 @@ def process_batch(batch_df, batch_id: int):
 
 
 def start_refine(spark):
-    bronze_stream = spark.readStream.format(S.LAKE_FORMAT).load(S.BRONZE)
+    bronze_stream = spark.readStream.format(S.LAKE_FORMAT).option("maxFilesPerTrigger", os.environ.get("MAX_FILES_PER_TRIGGER", "4")).load(S.BRONZE)
     return (bronze_stream.writeStream.foreachBatch(process_batch)
             .option("checkpointLocation", f"{S.CHECKPOINTS}/refine")
             .trigger(processingTime="15 seconds").queryName("silver_gold").start())
