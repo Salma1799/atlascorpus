@@ -60,11 +60,14 @@ def main(force: bool):
     ev = MulticlassClassificationEvaluator(labelCol="label_idx", predictionCol="prediction")
     metrics = {"f1": ev.setMetricName("f1").evaluate(pred),
                "accuracy": ev.setMetricName("accuracy").evaluate(pred),
+               "precision": ev.setMetricName("weightedPrecision").evaluate(pred),
+               "recall": ev.setMetricName("weightedRecall").evaluate(pred),
                "n_train": train.count(), "n_test": test.count(),
                "train_seconds": round(time.time() - t0, 1)}
     for i, lab in enumerate(indexer.labels):
-        metrics[f"f1_{lab}"] = (MulticlassClassificationEvaluator(labelCol="label_idx", predictionCol="prediction",
-                                metricName="fMeasureByLabel", metricLabel=float(i)).evaluate(pred))
+        for m, key in (("fMeasureByLabel", "f1"), ("precisionByLabel", "precision"), ("recallByLabel", "recall")):
+            metrics[f"{key}_{lab}"] = MulticlassClassificationEvaluator(
+                labelCol="label_idx", predictionCol="prediction", metricName=m, metricLabel=float(i)).evaluate(pred)
     print(json.dumps(metrics, indent=2))
     pred.groupBy("label", "langue").count().orderBy("label", "langue").show()
 

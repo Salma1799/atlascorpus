@@ -1,0 +1,23 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "plugin.name": "pgoutput",
+  "database.hostname": "postgres",
+  "database.port": "5432",
+  "database.user": "atlas",
+  "database.password": "atlas",
+  "database.dbname": "registry",
+  "topic.prefix": "registry",
+  "table.include.list": "public.sources",
+  "slot.name": "atlas_registry_slot",
+  "publication.autocreate.mode": "filtered",
+  "snapshot.mode": "initial",
+  "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "key.converter.schemas.enable": "false",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false",
+  "transforms": "unwrap",
+  "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+  "transforms.unwrap.add.fields": "op,source.ts_ms",
+  "transforms.unwrap.delete.handling.mode": "rewrite",
+  "time.precision.mode": "connect"
+}

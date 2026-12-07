@@ -34,13 +34,19 @@ def download_lid(n: int) -> None:
     feat = getattr(ds, "features", None)
     if feat and lcol in feat and hasattr(feat[lcol], "int2str"):
         names = feat[lcol]
-    print(f"lid-dataset-base : colonne texte={tcol}, colonne label={lcol}")
-    per_class, counts = n // 3, {"darija": 0, "msa": 0, "autre": 0}
+    print(f"lid-dataset-base : colonne texte={tcol}, colonne label={lcol}, exemple label={first[lcol]!r}")
+    # Le jeu est binaire (darija / other) : on équilibre ces deux classes.
+    # La classe msa du classifieur vient du seed intégré.
+    per_class = n // 2
+    counts = {"darija": 0, "msa": 0, "autre": 0}
+    max_scan = max(50 * n, 100000)          # sécurité : ne jamais lire tout le jeu (820 Mo)
     out = os.path.join(S.DATA_RAW, "lid_train.csv")
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["text", "label"])
-        for row in ds:
+        for i, row in enumerate(ds):
+            if i >= max_scan:
+                break
             raw = row[lcol]
             raw = names.int2str(raw) if names is not None and isinstance(raw, int) else raw
             lab = map_label(raw)
@@ -48,11 +54,11 @@ def download_lid(n: int) -> None:
                 continue
             w.writerow([str(row[tcol]).replace("\n", " "), lab])
             counts[lab] += 1
-            if all(v >= per_class for v in counts.values()):
+            if counts["darija"] >= per_class and counts["autre"] >= per_class:
                 break
     print(f"-> {out} {counts}")
-    if min(counts.values()) == 0:
-        print("ATTENTION : une classe est vide, vérifiez la correspondance des labels (map_label).")
+    if counts["darija"] == 0 or counts["autre"] == 0:
+        print("ATTENTION : classe darija ou autre vide, vérifiez map_label().")
 
 
 def download_fineweb(n: int) -> None:
@@ -76,6 +82,8 @@ if __name__ == "__main__":
     os.makedirs(S.DATA_RAW, exist_ok=True)
     ok = True
     for fn, n in ((download_lid, a.lid), (download_fineweb, a.docs)):
+        if n <= 0:          # --docs 0 : on garde le fichier déjà téléchargé
+            continue
         try:
             fn(n)
         except Exception as e:  # le pipeline reste utilisable avec le seed

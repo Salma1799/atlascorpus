@@ -58,8 +58,15 @@ def main():
     k = pd.read_csv(os.path.join(S.REPORTS, "kpi_sources.csv"))
     daily_p = os.path.join(S.REPORTS, "gold_par_jour.csv")
     daily = pd.read_csv(daily_p) if os.path.exists(daily_p) else pd.DataFrame(columns=["jour", "mots"])
+    for b in ("corpus_pret", "reentrainement_conseille"):
+        kpi[b] = str(kpi.get(b)).lower() == "true"
     table = k[[c for c in ["source_id", "nom", "statut", "n_silver", "n_quarantaine", "part_darija", "taux_rejet",
                            "taux_doublons", "n_gold", "recommandation"] if c in k.columns]].to_html(index=False, border=0)
+    sig_p = os.path.join(S.REPORTS, "retrain_signal.json")
+    sig = json.load(open(sig_p)) if os.path.exists(sig_p) else {}
+    prec = kpi.get("precision_filtre_manuelle")
+    prec_txt = f"{100 * float(prec):.0f} % ({kpi.get('n_echantillon_annote')} docs)" if prec not in (None, "") else "à mesurer"
+    proj = kpi.get("date_objectif_projetee") or "—"
     ready = "OUI" if kpi["corpus_pret"] else "PAS ENCORE"
     retrain = "OUI" if kpi["reentrainement_conseille"] else "NON"
     html = f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>AtlasCorpus — Tableau de bord</title>
@@ -72,16 +79,21 @@ th{{background:#1F4E9C;color:#fff}} .d{{background:#FFF8E6;border-left:4px solid
 <p>Généré le {datetime.now():%d/%m/%Y %H:%M}</p>
 <div class="kpis"><div class="k">Documents Gold<b>{kpi['docs_gold']}</b></div>
 <div class="k">Mots Gold<b>{kpi['mots_gold']:,}</b></div><div class="k">Objectif atteint<b>{kpi['pct_objectif']} %</b></div>
-<div class="k">Part arabizi<b>{100 * kpi['part_arabizi']:.1f} %</b></div><div class="k">Prédictions incertaines (24 h)<b>{100 * kpi['part_incertaine_24h']:.1f} %</b></div></div>
+<div class="k">Part arabizi<b>{100 * kpi['part_arabizi']:.1f} %</b></div><div class="k">Prédictions incertaines (24 h)<b>{100 * kpi['part_incertaine_24h']:.1f} %</b></div>
+<div class="k">Précision vérifiée à la main<b>{prec_txt}</b></div><div class="k">Objectif atteint le (projection)<b>{proj}</b></div></div>
 <h2>Décision 1 — Prioriser ou abandonner une source ?</h2>
 <p class="d">Règle : moins de 5 % de Darija sur au moins 100 documents → ABANDONNER ; au moins 30 % → PRIORISER.
 La décision se reporte dans le registre PostgreSQL (colonne <code>statut</code>) ; le producteur en tient compte en 30 s.</p>
 {chart_sources(k)}{table}
 <h2>Décision 2 — Le corpus est-il prêt ? <span style="color:#1F4E9C">{ready}</span></h2>
-<p class="d">Prêt si l'objectif de {kpi['objectif_mots']:,} mots est atteint avec au moins 2 sources.</p>
+<p class="d">Prêt si l'objectif de {kpi['objectif_mots']:,} mots est atteint, avec au moins 2 sources et une précision
+vérifiée à la main d'au moins 90 %. Rythme actuel : {kpi.get('rythme_mots_jour', 0):,} mots/jour → objectif projeté le {proj}.</p>
 {chart_progress(kpi, daily)}
 <h2>Décision 3 — Faut-il réentraîner le classifieur ? <span style="color:#1F4E9C">{retrain}</span></h2>
-<p class="d">Signal : plus de {100 * kpi['seuil_reentrainement']:.0f} % de prédictions avec un score &lt; 0,6 sur 24 h.
+<p class="d">Dérive sur 24 h par rapport à l'historique : part d'arabizi {100 * sig.get('part_arabizi_24h', 0):.1f} %
+(référence {100 * sig.get('part_arabizi_ref', 0):.1f} %), longueur moyenne {sig.get('longueur_24h', 0)} mots
+(référence {sig.get('longueur_ref', 0)}), prédictions incertaines {100 * kpi['part_incertaine_24h']:.1f} %.
+Réentraînement si un écart dépasse 15 % ou si plus de {100 * kpi['seuil_reentrainement']:.0f} % des prédictions sont incertaines.
 Airflow lance alors l'entraînement ; le nouveau modèle n'est mis en service que si son F1 est au moins aussi bon.</p>
 {chart_models()}
 </body></html>"""

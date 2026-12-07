@@ -1,19 +1,38 @@
-# AtlasCorpus - pipeline Kappa en médaillon (local)
-# Démarrage : docker compose up -d --build
+# AtlasCorpus — plateforme décisionnelle Kappa + médaillon (cahier des charges + fiche de proposition)
+#
+# Les services sont regroupés en PROFILS pour tenir sur un PC portable : on lance seulement ce qu'on montre.
+#   (sans profil)  coeur : Kafka, PostgreSQL, MLflow, Spark (outils, streaming, producteur)
+#   ingestion      Schema Registry, Kafka Connect + Debezium (CDC), NiFi
+#   mlops          Airflow
+#   viz            Superset, Prometheus, Pushgateway, Grafana
+#   minio          MinIO (lakehouse S3) + création des comptes par rôle
+#
+# Exemples :
+#   docker compose up -d                                   # coeur
+#   docker compose --profile ingestion up -d               # + ingestion
+#   docker compose --profile viz up -d superset grafana    # + restitution
 
 x-atlas-env: &atlas-env
   KAFKA_BOOTSTRAP: kafka:9092
   KAFKA_TOPIC: raw.web
-  LAKE_PATH: /opt/atlas/lake
+  LAKE_PATH: ${LAKE_PATH:-/opt/atlas/lake}
   REPORTS_PATH: /opt/atlas/reports
   MLFLOW_TRACKING_URI: http://mlflow:5000
+  SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL:-http://schema-registry:8081}
+  PUSHGATEWAY_URL: ${PUSHGATEWAY_URL:-http://pushgateway:9091}
   PG_HOST: postgres
   PG_DB: registry
   PG_USER: atlas
   PG_PASSWORD: ${PG_PASSWORD:-atlas}
   CORPUS_TARGET_WORDS: ${CORPUS_TARGET_WORDS:-50000}
+  BRONZE_RETENTION_DAYS: ${BRONZE_RETENTION_DAYS:-30}
+  HF_TOKEN: ${HF_TOKEN:-}
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: ${MINIO_PIPELINE_USER:-pipeline}
+  S3_SECRET_KEY: ${MINIO_PIPELINE_PASSWORD:-pipeline-secret-123}
 
 services:
+  # ------------------------------------------------------------------ COEUR
   kafka:
     image: apache/kafka:3.8.0
     container_name: atlas-kafka
@@ -40,6 +59,7 @@ services:
   postgres:
     image: postgres:16
     container_name: atlas-postgres
+    command: ["postgres", "-c", "wal_level=logical"]   # nécessaire au CDC Debezium
     environment:
       POSTGRES_DB: registry
       POSTGRES_USER: atlas
@@ -63,7 +83,6 @@ services:
     ports: ["5000:5000"]
     volumes: [mlflow-data:/mlflow]
 
-  # Image Spark commune : streaming, producteur, scripts ponctuels
   spark-app:
     build: &spark-build {context: ., dockerfile: docker/spark/Dockerfile}
     image: atlascorpus-spark:latest
@@ -86,7 +105,7 @@ services:
     command: ["python", "ingestion/producer.py", "--rate", "20"]
     depends_on:
       spark-app: {condition: service_started}
-    restart: on-failure
+    restart: on-failure:5
 
   stream:
     build: *spark-build
@@ -98,9 +117,74 @@ services:
     command: ["python", "spark/stream_pipeline.py"]
     depends_on:
       spark-app: {condition: service_started}
-    restart: on-failure
+    restart: on-failure:5
 
+  # ------------------------------------------------------------------ INGESTION
+  schema-registry:
+    profiles: ["ingestion"]
+    image: confluentinc/cp-schema-registry:7.6.1
+    container_name: atlas-schema-registry
+    ports: ["8081:8081"]
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_HEAP_OPTS: "-Xms128m -Xmx256m"
+    depends_on:
+      kafka: {condition: service_healthy}
+
+  connect:
+    profiles: ["ingestion"]
+    image: quay.io/debezium/connect:2.7.3.Final
+    container_name: atlas-connect
+    ports: ["8083:8083"]
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: atlas-connect
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      HEAP_OPTS: "-Xms256m -Xmx512m"
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  connect-init:            # enregistre le connecteur Debezium puis s'arrête
+    profiles: ["ingestion"]
+    image: curlimages/curl:8.10.1
+    container_name: atlas-connect-init
+    volumes: ["./docker/debezium/registry-connector.json:/connector.json:ro"]
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        until curl -sf http://connect:8083/connectors >/dev/null; do echo "attente de Kafka Connect..."; sleep 5; done
+        curl -s -X PUT -H "Content-Type: application/json" --data @/connector.json \
+          http://connect:8083/connectors/registry-sources-cdc/config
+        echo; curl -s http://connect:8083/connectors/registry-sources-cdc/status; echo
+    depends_on: [connect]
+
+  nifi:
+    profiles: ["ingestion"]
+    image: apache/nifi:1.27.0
+    container_name: atlas-nifi
+    ports: ["8443:8443"]
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: admin
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:-atlascorpus2026}
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1g
+    volumes:
+      - ./data/wet:/data/wet            # fichiers WET Common Crawl déposés ici (scripts/download_wet.py)
+      - nifi-conf:/opt/nifi/nifi-current/conf
+      - nifi-state:/opt/nifi/nifi-current/state
+    depends_on:
+      kafka: {condition: service_healthy}
+
+  # ------------------------------------------------------------------ MLOPS
   airflow:
+    profiles: ["mlops"]
     build: {context: ., dockerfile: docker/airflow/Dockerfile}
     container_name: atlas-airflow
     environment:
@@ -120,6 +204,77 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
 
+  # ------------------------------------------------------------------ RESTITUTION
+  superset:
+    profiles: ["viz"]
+    image: apache/superset:4.0.2
+    container_name: atlas-superset
+    ports: ["8088:8088"]
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-change-me-atlascorpus-2026}
+      SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+    volumes:
+      - ./docker/superset/superset_config.py:/app/pythonpath/superset_config.py:ro
+      - ./docker/superset/init.sh:/app/init.sh:ro
+      - superset-data:/app/superset_home
+    command: ["bash", "/app/init.sh"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  pushgateway:
+    profiles: ["viz"]
+    image: prom/pushgateway:v1.9.0
+    container_name: atlas-pushgateway
+    ports: ["9091:9091"]
+
+  prometheus:
+    profiles: ["viz"]
+    image: prom/prometheus:v2.54.1
+    container_name: atlas-prometheus
+    ports: ["9090:9090"]
+    volumes: ["./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    depends_on: [pushgateway]
+
+  grafana:
+    profiles: ["viz"]
+    image: grafana/grafana:11.2.0
+    container_name: atlas-grafana
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+
+  # ------------------------------------------------------------------ LAKEHOUSE S3 (fiche : Delta Lake sur MinIO)
+  minio:
+    profiles: ["minio"]
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    container_name: atlas-minio
+    command: server /data --console-address ":9001"
+    ports: ["9000:9000", "9001:9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-admin-secret-123}
+    volumes: [minio-data:/data]
+
+  minio-init:              # bucket + comptes par rôle (sécurité), puis s'arrête
+    profiles: ["minio"]
+    image: minio/mc:RELEASE.2024-10-08T09-37-26Z
+    container_name: atlas-minio-init
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-admin-secret-123}
+      PIPELINE_USER: ${MINIO_PIPELINE_USER:-pipeline}
+      PIPELINE_PASSWORD: ${MINIO_PIPELINE_PASSWORD:-pipeline-secret-123}
+      ANALYST_USER: ${MINIO_ANALYST_USER:-analyste}
+      ANALYST_PASSWORD: ${MINIO_ANALYST_PASSWORD:-analyste-secret-123}
+    volumes: ["./docker/minio:/policies:ro"]
+    entrypoint: ["sh", "/policies/init.sh"]
+    depends_on: [minio]
+
 volumes:
   kafka-data:
   pg-data:
@@ -127,3 +282,7 @@ volumes:
   ivy-spark:
   ivy-airflow:
   airflow-data:
+  nifi-conf:
+  nifi-state:
+  superset-data:
+  minio-data:

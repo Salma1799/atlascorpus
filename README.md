@@ -6,7 +6,27 @@ Projet du module **Processus décisionnel et Big Data** — ENSA Berrechid (ISIB
 **Le décideur :** le responsable IA / data qui construit un corpus pour entraîner un LLM marocain.
 **Ses 3 décisions :** ① prioriser ou abandonner une source · ② le corpus est-il prêt ? · ③ faut-il réentraîner le classifieur ?
 
-## Architecture (Kappa + médaillon)
+> **Version 2** : conforme au cahier des charges et à la fiche de proposition (NiFi, Debezium, Schema Registry,
+> MinIO, Superset, Grafana, catalogue, RGPD). Correspondance exigence par exigence : [`docs/CONFORMITE.md`](docs/CONFORMITE.md).
+> Intégration pas à pas, par profils Docker : [`docs/GUIDE_V2.md`](docs/GUIDE_V2.md).
+
+## Architecture v2
+
+```
+ NiFi ── RSS (InvokeHTTP → SplitXml) ───────────────► Kafka raw.rss ┐
+ NiFi ── fichiers WET Common Crawl (GetFile → Split) ► Kafka raw.wet ├─► BRONZE (Delta, brut, sans perte)
+ Producteur ── historique FineWeb-2 (Avro + Schema Registry) ► raw.web┘        │
+ PostgreSQL registre ── Debezium (CDC) ► Kafka registry.public.sources ─► BRONZE registry_cdc
+                                                                             ▼  Spark Structured Streaming (Kappa)
+                     Great Expectations ─► SILVER (nettoyé, dédupliqué, PII masquées, langue MLlib) ─► QUARANTAINE
+                                                     ▼
+                     GOLD : corpus Darija · features ML · cube · KPIs · dérive   (Delta Lake, disque ou MinIO)
+                        │                     │                     │
+            Superset (5 indicateurs)   MLflow (runs, promotion)   Catalogue (propriétaires, sensibilité, lignage)
+ Grafana ◄ Prometheus ◄ Pushgateway ◄ métriques du streaming      Airflow : purge RGPD → cube → réentraînement → rapports
+```
+
+## Architecture v1 (Kappa + médaillon)
 
 ```
 Sources (FineWeb-2, RSS, seed) ──► Producteur ──► KAFKA raw.web (rétention infinie = source de vérité)

@@ -1,0 +1,53 @@
+{
+  "plateforme": "AtlasCorpus",
+  "proprietaire_global": "Responsable IA / data",
+  "tables": [
+    {"nom": "bronze.web", "chemin": "BRONZE", "couche": "Bronze", "proprietaire": "Ingénieur data",
+     "description": "Messages bruts reçus de Kafka (raw.web Avro, raw.rss et raw.wet via NiFi), sans perte.",
+     "sources": ["Kafka raw.web", "Kafka raw.rss", "Kafka raw.wet"], "conservation": "30 jours (purge_bronze)",
+     "sensibilite": "ÉLEVÉE : peut contenir e-mails, téléphones, CIN", "acces": ["ingenieur"],
+     "colonnes_sensibles": ["value", "value_bin"]},
+    {"nom": "bronze.registry_cdc", "chemin": "BRONZE_REGISTRY", "couche": "Bronze", "proprietaire": "Ingénieur data",
+     "description": "Événements CDC Debezium du registre des sources : historique des décisions.",
+     "sources": ["PostgreSQL sources (Debezium)"], "conservation": "30 jours", "sensibilite": "faible",
+     "acces": ["ingenieur"], "colonnes_sensibles": []},
+    {"nom": "silver.documents", "chemin": "SILVER", "couche": "Silver", "proprietaire": "Ingénieur data",
+     "description": "Textes nettoyés, dédupliqués (doc_id), typés, données personnelles masquées, langue prédite.",
+     "sources": ["bronze.web"], "conservation": "durée du projet", "sensibilite": "moyenne (données masquées)",
+     "acces": ["ingenieur", "data_scientist"], "colonnes_sensibles": ["url"]},
+    {"nom": "silver.quarantine", "chemin": "QUARANTINE", "couche": "Silver", "proprietaire": "Ingénieur data",
+     "description": "Lignes rejetées par les règles de qualité, avec le motif du rejet.",
+     "sources": ["bronze.web"], "conservation": "30 jours", "sensibilite": "ÉLEVÉE si pii_non_masque",
+     "acces": ["ingenieur"], "colonnes_sensibles": ["text"]},
+    {"nom": "gold.darija_corpus", "chemin": "GOLD", "couche": "Gold", "proprietaire": "Data scientist",
+     "description": "Corpus final : Darija sûre, dédoublonnée par empreinte du texte, sans donnée identifiable.",
+     "sources": ["silver.documents"], "conservation": "durée du projet", "sensibilite": "faible",
+     "acces": ["ingenieur", "data_scientist"], "colonnes_sensibles": []},
+    {"nom": "gold.features", "chemin": "FEATURES", "couche": "Gold", "proprietaire": "Data scientist",
+     "description": "Variables du classifieur (n-grammes résumés, part d'arabe, arabizi, mots Darija).",
+     "sources": ["silver.documents"], "conservation": "durée du projet", "sensibilite": "faible",
+     "acces": ["ingenieur", "data_scientist"], "colonnes_sensibles": []},
+    {"nom": "gold.cube_corpus", "chemin": "CUBE", "couche": "Gold", "proprietaire": "Analyste BI",
+     "description": "Cube source x jour x langue x écriture x qualité x statut.",
+     "sources": ["silver.documents", "PostgreSQL sources"], "conservation": "durée du projet",
+     "sensibilite": "aucune (agrégats)", "acces": ["ingenieur", "analyste", "decideur"], "colonnes_sensibles": []},
+    {"nom": "gold.kpi_sources", "chemin": "KPI_SOURCES", "couche": "Gold", "proprietaire": "Analyste BI",
+     "description": "Rendement Darija, rejets, doublons et recommandation par source.",
+     "sources": ["silver.documents", "silver.quarantine", "gold.darija_corpus"], "conservation": "durée du projet",
+     "sensibilite": "aucune (agrégats)", "acces": ["ingenieur", "analyste", "decideur"], "colonnes_sensibles": []}
+  ],
+  "lignage": [
+    ["NiFi (RSS, WET)", "Kafka raw.rss / raw.wet"], ["Producteur (FineWeb, seed)", "Kafka raw.web"],
+    ["PostgreSQL sources", "Debezium -> Kafka registry.public.sources"],
+    ["Kafka raw.*", "bronze.web"], ["Kafka registry.public.sources", "bronze.registry_cdc"],
+    ["bronze.web", "silver.documents"], ["bronze.web", "silver.quarantine"],
+    ["silver.documents", "gold.darija_corpus"], ["silver.documents", "gold.features"],
+    ["silver.documents", "gold.cube_corpus"], ["gold.*", "PostgreSQL analytics -> Superset"]
+  ],
+  "roles": {
+    "ingenieur": "lecture/écriture sur tout le lakehouse (compte MinIO pipeline)",
+    "data_scientist": "lecture Silver et Gold",
+    "analyste": "lecture Gold (compte MinIO analyste, rôle Superset Alpha)",
+    "decideur": "tableaux de bord Superset uniquement (rôle Gamma)"
+  }
+}

@@ -9,3 +9,6 @@ __pycache__/
 spark-warehouse/
 metastore_db/
 derby.log
+data/wet/*
+!data/wet/.gitkeep
+data/annotation/echantillon_a_annoter.csv
