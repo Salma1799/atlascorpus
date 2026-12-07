@@ -12,7 +12,7 @@ de la fiche**. On l'intègre **phase par phase** : chaque phase se termine par u
 
 | Phase | Ajoute | Mémoire en plus | Téléchargement |
 |---|---|---|---|
-| 1 | Code v2 + Debezium (CDC) + Schema Registry | ~1 Go | ~1,2 Go d'images |
+| 1 | Code v2 + Debezium (CDC) + Schema Registry (Apicurio) | ~1 Go | ~1 Go d'images |
 | 2 | NiFi (RSS + WET) | ~1,5 Go | ~1,5 Go + 1 fichier WET (~80 Mo) |
 | 3 | Superset + Prometheus + Grafana | ~1,5 Go | ~1,5 Go |
 | 4 | Airflow v2 (DAG complet) | ~1,5 Go | déjà construit |
@@ -55,13 +55,13 @@ docker compose exec postgres psql -U atlas -d registry -c "UPDATE sources SET pr
 ```
 ✅ Un nouvel événement apparaît aussitôt (`"__op":"u"`). 📸 Capture.
 
-**Vérifier le Schema Registry** : ouvrir http://localhost:8081/subjects après avoir relancé le producteur :
+**Vérifier le Schema Registry** : ouvrir http://localhost:8081/apis/ccompat/v7/subjects après avoir relancé le producteur :
 ```powershell
 docker compose up -d producer
 docker compose logs --tail 5 producer
 ```
 ✅ `[schema registry] schéma raw.web-value enregistré, id=1` et `[registre] lecture par CDC Debezium`.
-http://localhost:8081/subjects/raw.web-value/versions/latest affiche le schéma Avro. 📸 Capture.
+http://localhost:8081/apis/ccompat/v7/subjects/raw.web-value/versions/latest affiche le schéma Avro (interface web : http://localhost:8081/ui). 📸 Capture.
 
 **Rejeu après la mise à jour** (le format des messages et du Bronze a changé) : c'est aussi la démonstration Kappa.
 ```powershell

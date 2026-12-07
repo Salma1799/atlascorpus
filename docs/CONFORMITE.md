@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | Ingestion en flux (Kafka Connect, Debezium ou NiFi) | CDC §1 | **NiFi** (RSS + fichiers WET → `raw.rss`, `raw.wet`) et **Debezium** (CDC du registre → `registry.public.sources`) | `docker-compose.yml` (profil ingestion), `docker/debezium/registry-connector.json`, `docs/GUIDE_V2.md` §3–4 | Un `UPDATE` du registre apparaît dans Kafka puis change les sources collectées |
 | Au moins une source en flux ou CDC | CDC §2 | RSS en flux (NiFi) + registre en CDC (Debezium) | idem | idem |
-| Schema Registry + Avro | Fiche §6 | `raw.web` en Avro, schéma versionné `raw.web-value` | `ingestion/avro_wire.py`, `ingestion/producer.py` | http://localhost:8081/subjects |
+| Schema Registry + Avro | Fiche §6 | `raw.web` en Avro, schéma versionné `raw.web-value` | `ingestion/avro_wire.py`, `ingestion/producer.py` | http://localhost:8081/ui |
 | Delta Lake | CDC §1, §3 | Bronze / Silver / Gold en Delta | `spark/common.py` | `scripts/counts.py` |
 | Delta Lake sur MinIO | Fiche §3 | `LAKE_PATH=s3a://atlas-lake/lake` (profil minio) | `spark/common.py`, `docker/minio/` | Console MinIO http://localhost:9001 |
 | Bronze : brut, sans perte, horodatage + source | CDC §3 | `value` + `value_bin` (octets exacts), `topic`, `key`, `kafka_ts`, `ingested_at` ; registre CDC en `bronze/registry_cdc` | `spark/stream_pipeline.py` | — |

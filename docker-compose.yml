@@ -18,7 +18,7 @@ x-atlas-env: &atlas-env
   LAKE_PATH: ${LAKE_PATH:-/opt/atlas/lake}
   REPORTS_PATH: /opt/atlas/reports
   MLFLOW_TRACKING_URI: http://mlflow:5000
-  SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL:-http://schema-registry:8081}
+  SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL:-http://schema-registry:8080/apis/ccompat/v7}
   PUSHGATEWAY_URL: ${PUSHGATEWAY_URL:-http://pushgateway:9091}
   PG_HOST: postgres
   PG_DB: registry
@@ -120,18 +120,13 @@ services:
     restart: on-failure:5
 
   # ------------------------------------------------------------------ INGESTION
-  schema-registry:
+  schema-registry:        # Apicurio Registry : Schema Registry léger, API compatible Confluent (/apis/ccompat/v7)
     profiles: ["ingestion"]
-    image: confluentinc/cp-schema-registry:7.6.1
+    image: apicurio/apicurio-registry-mem:2.6.5.Final
     container_name: atlas-schema-registry
-    ports: ["8081:8081"]
+    ports: ["8081:8080"]
     environment:
-      SCHEMA_REGISTRY_HOST_NAME: schema-registry
-      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
-      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
-      SCHEMA_REGISTRY_HEAP_OPTS: "-Xms128m -Xmx256m"
-    depends_on:
-      kafka: {condition: service_healthy}
+      JAVA_OPTS: "-Xms128m -Xmx256m"
 
   connect:
     profiles: ["ingestion"]
