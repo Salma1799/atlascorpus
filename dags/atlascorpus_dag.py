@@ -15,7 +15,7 @@ from airflow.operators.python import BranchPythonOperator, PythonOperator
 HOME = os.environ.get("ATLAS_HOME", "/opt/atlas")
 REPORTS = os.environ.get("REPORTS_PATH", f"{HOME}/reports")
 LAKE = os.environ.get("LAKE_PATH", f"{HOME}/lake")
-PY = f"cd {HOME} && SPARK_DRIVER_MEMORY=1g python"
+PY = f"cd {HOME} && SPARK_DRIVER_MEMORY=3g python"
 
 
 def check_pipeline():
